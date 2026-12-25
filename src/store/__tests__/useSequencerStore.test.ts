@@ -160,33 +160,66 @@ describe("togglePlay", () => {
 
   it("stops playing and resets currentStep (true -> false)", () => {
     getState().togglePlay();
-    getState().tick();
-    getState().tick();
-    expect(getState().currentStep).toBeGreaterThan(0);
+    getState().setCurrentStep(5);
+    expect(getState().currentStep).toBe(5);
 
     getState().togglePlay();
     expect(getState().isPlaying).toBe(false);
     expect(getState().currentStep).toBe(0);
   });
+
+  it("starts from step 0", () => {
+    getState().setCurrentStep(7);
+    getState().togglePlay();
+    expect(getState().currentStep).toBe(0);
+  });
 });
 
-describe("tick", () => {
-  it("increments currentStep by 1", () => {
-    getState().tick();
-    expect(getState().currentStep).toBe(1);
-  });
-
-  it("wraps at max steps across all tracks", () => {
-    for (let i = 0; i < 15; i++) getState().tick();
-    expect(getState().currentStep).toBe(15);
-    getState().tick();
+describe("stop", () => {
+  it("stops playback and resets currentStep", () => {
+    getState().togglePlay();
+    getState().setCurrentStep(9);
+    getState().stop();
+    expect(getState().isPlaying).toBe(false);
     expect(getState().currentStep).toBe(0);
   });
 
-  it("wraps at the largest step count when tracks differ", () => {
-    getState().setSteps("kick", 8);
-    for (let i = 0; i < 16; i++) getState().tick();
+  it("is a no-op when already stopped", () => {
+    getState().stop();
+    expect(getState().isPlaying).toBe(false);
     expect(getState().currentStep).toBe(0);
+  });
+});
+
+describe("setCurrentStep", () => {
+  it("sets the global step", () => {
+    getState().setCurrentStep(3);
+    expect(getState().currentStep).toBe(3);
+  });
+
+  it("does not wrap at the track step count", () => {
+    getState().setCurrentStep(16);
+    expect(getState().currentStep).toBe(16);
+    getState().setCurrentStep(1000);
+    expect(getState().currentStep).toBe(1000);
+  });
+
+  it("clamps negative values to 0", () => {
+    getState().setCurrentStep(-4);
+    expect(getState().currentStep).toBe(0);
+  });
+});
+
+describe("setAudioReady", () => {
+  it("starts as not ready", () => {
+    expect(getState().isAudioReady).toBe(false);
+  });
+
+  it("updates readiness", () => {
+    getState().setAudioReady(true);
+    expect(getState().isAudioReady).toBe(true);
+    getState().setAudioReady(false);
+    expect(getState().isAudioReady).toBe(false);
   });
 });
 

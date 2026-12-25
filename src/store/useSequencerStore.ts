@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { generateEuclideanPattern, tracksToStrudel } from "apx-ds/utils";
+import { generateEuclideanPattern, tracksToStrudel } from "@fcador/apx-ds/utils";
 import { SequencerStore, Track } from "../types/sequencer";
 
 const DEFAULT_TRACKS: Track[] = [
@@ -44,12 +44,15 @@ export const useSequencerStore = create<SequencerStore>()((set, get) => ({
   currentStep: 0,
   bpm: 120,
   strudelFormat: "euclidean",
+  isAudioReady: false,
 
   togglePlay: () =>
     set((state) => ({
       isPlaying: !state.isPlaying,
-      currentStep: state.isPlaying ? 0 : state.currentStep,
+      currentStep: 0,
     })),
+
+  stop: () => set({ isPlaying: false, currentStep: 0 }),
 
   setPulses: (trackId, pulses) =>
     set((state) => ({
@@ -109,11 +112,9 @@ export const useSequencerStore = create<SequencerStore>()((set, get) => ({
         state.strudelFormat === "euclidean" ? "struct" : "euclidean",
     })),
 
-  tick: () =>
-    set((state) => {
-      const maxSteps = Math.max(...state.tracks.map((t) => t.steps));
-      return { currentStep: (state.currentStep + 1) % maxSteps };
-    }),
+  setCurrentStep: (step) => set({ currentStep: Math.max(0, Math.floor(step)) }),
+
+  setAudioReady: (ready) => set({ isAudioReady: ready }),
 
   getStrudelCode: () => tracksToStrudel(get().tracks, get().strudelFormat),
 }));
