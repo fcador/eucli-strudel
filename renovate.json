@@ -1,0 +1,97 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":dependencyDashboard",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "Europe/Paris",
+  "schedule": ["* 0-6 1-7 1,4,7,10 *"],
+  "dependencyDashboardApproval": true,
+  "prConcurrentLimit": 3,
+  "rebaseWhen": "behind-base-branch",
+  "automerge": false,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-6 1-7 1,4,7,10 *"]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": [],
+    "dependencyDashboardApproval": false,
+    "automerge": false,
+    "labels": ["security"]
+  },
+  "packageRules": [
+    {
+      "description": "Pas d'automerge tant que le depot n'a pas de CI : aucune verification ne protegerait main. Passer automerge a true sur cette regle et sur github-actions quand un workflow lance tsc et jest sur les pull requests.",
+      "groupName": "dependances non majeures",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "dependencyDashboardApproval": false,
+      "automerge": false
+    },
+    {
+      "groupName": "montees majeures",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
+      "groupName": "github-actions",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"],
+      "dependencyDashboardApproval": false,
+      "automerge": false
+    },
+    {
+      "groupName": "github-actions",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
+      "description": "Les versions de ces paquets sont fixees par le SDK Expo (bundledNativeModules.json). Les monter un par un casse la compatibilite native : react-native 0.89 ou reanimated 4.9 seuls ne tournent pas sous le SDK 54. Ils ne bougent qu'ensemble, lors d'une montee de SDK, faite avec 'npx expo install expo@^<sdk>' puis 'npx expo install --fix', suivie d'un rebuild natif. La PR Renovate sert de rappel, on ne la fusionne pas telle quelle.",
+      "groupName": "SDK Expo",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "expo",
+        "expo-*",
+        "jest-expo",
+        "babel-preset-expo",
+        "react",
+        "react-dom",
+        "@types/react",
+        "react-native",
+        "react-native-web",
+        "react-native-reanimated",
+        "react-native-safe-area-context",
+        "react-native-svg",
+        "@react-native-community/slider",
+        "typescript"
+      ],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
+      "description": "Module audio natif en 0.x : une montee mineure peut casser l'API (semver 0.x) et demande un rebuild natif et un test sur appareil. Approbation par le tableau de bord, PR a part.",
+      "groupName": "react-native-audio-api",
+      "matchPackageNames": ["react-native-audio-api"],
+      "matchUpdateTypes": ["minor", "major"],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
+      "description": "NativeWind 4 ne supporte que Tailwind 3 ; Tailwind 4 demande NativeWind 5. RETIRER cette regle lors de la migration vers NativeWind 5.",
+      "matchPackageNames": ["tailwindcss"],
+      "allowedVersions": "<4"
+    },
+    {
+      "description": "jest-expo 54 embarque Jest 29 ; @types/jest doit suivre la meme majeure. RETIRER cette regle quand jest-expo passe a Jest 30.",
+      "matchPackageNames": ["@types/jest"],
+      "allowedVersions": "<30"
+    }
+  ]
+}
