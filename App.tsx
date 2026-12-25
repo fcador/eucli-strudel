@@ -9,7 +9,7 @@ import {
   PlayControls,
   CodeDisplay,
   HelpOverlay,
-} from "apx-ds/components";
+} from "@fcador/apx-ds/components";
 import { useAudioEngine } from "./src/hooks/useAudioEngine";
 import { useSequencerStore } from "./src/store/useSequencerStore";
 
