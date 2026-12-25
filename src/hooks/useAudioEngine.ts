@@ -2,56 +2,123 @@ import { useEffect, useRef, useCallback } from "react";
 import {
   AudioContext,
   AudioBuffer,
+  AudioBufferSourceNode,
+  AudioManager,
   GainNode,
   decodeAudioData,
 } from "react-native-audio-api";
 import { useSequencerStore } from "../store/useSequencerStore";
-import { rotatePattern } from "../utils/euclidean";
 import {
   SCHEDULE_AHEAD_TIME,
   LOOKAHEAD_INTERVAL,
-  getStepDuration,
+  START_OFFSET,
+  scheduleWindow,
   type SchedulerState,
 } from "./useAudioScheduler";
+
+interface DisplayStep {
+  step: number;
+  time: number;
+}
+
+const INITIAL_SCHEDULER_STATE: SchedulerState = { nextStepTime: 0, nextStep: 0 };
 
 export function useAudioEngine() {
   const ctxRef = useRef<AudioContext | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const gainNodesRef = useRef<Map<string, GainNode>>(new Map());
-  const schedulerRef = useRef<SchedulerState>({
-    nextStepTime: 0,
-    currentStep: 0,
-  });
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const displayQueueRef = useRef<DisplayStep[]>([]);
+  const schedulerRef = useRef<SchedulerState>(INITIAL_SCHEDULER_STATE);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const frameRef = useRef<number | null>(null);
+  const runIdRef = useRef(0);
 
   const isPlaying = useSequencerStore((s) => s.isPlaying);
-  const bpm = useSequencerStore((s) => s.bpm);
+  const isAudioReady = useSequencerStore((s) => s.isAudioReady);
   const tracks = useSequencerStore((s) => s.tracks);
-  const tick = useSequencerStore((s) => s.tick);
+  const setCurrentStep = useSequencerStore((s) => s.setCurrentStep);
+  const setAudioReady = useSequencerStore((s) => s.setAudioReady);
+
+  const stopPlayback = useCallback(() => {
+    runIdRef.current += 1;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
+    activeSourcesRef.current.forEach((source) => {
+      try {
+        source.stop();
+      } catch {
+        return;
+      }
+    });
+    activeSourcesRef.current.clear();
+    displayQueueRef.current = [];
+    schedulerRef.current = INITIAL_SCHEDULER_STATE;
+  }, []);
 
   useEffect(() => {
     const ctx = new AudioContext();
     ctxRef.current = ctx;
+    let isCancelled = false;
+
+    const initialTracks = useSequencerStore.getState().tracks;
+    for (const track of initialTracks) {
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = track.volume;
+      gainNode.connect(ctx.destination);
+      gainNodesRef.current.set(track.id, gainNode);
+    }
 
     const loadSounds = async () => {
-      for (const track of tracks) {
-        const buffer = await decodeAudioData(track.asset);
-        buffersRef.current.set(track.id, buffer);
-
-        const gainNode = ctx.createGain();
-        gainNode.gain.value = track.volume;
-        gainNode.connect(ctx.destination);
-        gainNodesRef.current.set(track.id, gainNode);
-      }
+      const results = await Promise.allSettled(
+        initialTracks.map(async (track) => ({
+          trackId: track.id,
+          buffer: await decodeAudioData(track.asset),
+        }))
+      );
+      if (isCancelled) return;
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") {
+          buffersRef.current.set(result.value.trackId, result.value.buffer);
+        } else {
+          console.warn(
+            `Failed to decode sample for track ${initialTracks[index].id}`,
+            result.reason
+          );
+        }
+      });
+      setAudioReady(true);
     };
 
     loadSounds();
 
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      isCancelled = true;
+      stopPlayback();
       ctx.close();
+      ctxRef.current = null;
       buffersRef.current.clear();
       gainNodesRef.current.clear();
+      setAudioReady(false);
+    };
+  }, [setAudioReady, stopPlayback]);
+
+  useEffect(() => {
+    AudioManager.observeAudioInterruptions(true);
+    const subscription = AudioManager.addSystemEventListener(
+      "interruption",
+      (event) => {
+        const { isPlaying: isCurrentlyPlaying, stop } =
+          useSequencerStore.getState();
+        if (event.type === "began" && isCurrentlyPlaying) stop();
+      }
+    );
+
+    return () => {
+      subscription.remove();
+      AudioManager.observeAudioInterruptions(false);
     };
   }, []);
 
@@ -73,54 +140,84 @@ export function useAudioEngine() {
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(gainNode);
+    source.onEnded = () => {
+      activeSourcesRef.current.delete(source);
+    };
+    activeSourcesRef.current.add(source);
     source.start(time);
   }, []);
 
   useEffect(() => {
-    if (!isPlaying) {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = null;
-      schedulerRef.current = { nextStepTime: 0, currentStep: 0 };
+    if (!isPlaying || !isAudioReady) {
+      stopPlayback();
       return;
     }
 
     const ctx = ctxRef.current;
     if (!ctx) return;
 
-    const stepDuration = getStepDuration(bpm);
-    schedulerRef.current.nextStepTime = ctx.currentTime;
-    schedulerRef.current.currentStep = 0;
+    runIdRef.current += 1;
+    const runId = runIdRef.current;
+    const isCurrentRun = () => runIdRef.current === runId;
 
     const scheduleLoop = () => {
-      if (!ctxRef.current) return;
+      if (!isCurrentRun()) return;
 
-      while (
-        schedulerRef.current.nextStepTime <
-        ctxRef.current.currentTime + SCHEDULE_AHEAD_TIME
-      ) {
-        const { tracks: currentTracks } = useSequencerStore.getState();
+      const { bpm, tracks: currentTracks } = useSequencerStore.getState();
+      const result = scheduleWindow(
+        schedulerRef.current,
+        ctx.currentTime,
+        SCHEDULE_AHEAD_TIME,
+        bpm,
+        currentTracks
+      );
+      schedulerRef.current = result.state;
 
-        currentTracks.forEach((track) => {
-          const rotated = rotatePattern(track.pattern, track.rotation);
-          const stepIndex =
-            schedulerRef.current.currentStep % track.steps;
-          if (rotated[stepIndex] === 1) {
-            playSound(track.id, schedulerRef.current.nextStepTime);
-          }
-        });
-
-        tick();
-        schedulerRef.current.nextStepTime += stepDuration;
-        schedulerRef.current.currentStep++;
+      for (const event of result.events) {
+        event.trackIds.forEach((trackId) => playSound(trackId, event.time));
+        displayQueueRef.current.push({ step: event.step, time: event.time });
       }
 
       timerRef.current = setTimeout(scheduleLoop, LOOKAHEAD_INTERVAL);
     };
 
-    scheduleLoop();
+    const renderLoop = () => {
+      if (!isCurrentRun()) return;
+
+      const now = ctx.currentTime;
+      const queue = displayQueueRef.current;
+      let latestStep: number | null = null;
+      while (queue.length > 0 && queue[0].time <= now) {
+        latestStep = queue.shift()!.step;
+      }
+      if (
+        latestStep !== null &&
+        latestStep !== useSequencerStore.getState().currentStep
+      ) {
+        setCurrentStep(latestStep);
+      }
+
+      frameRef.current = requestAnimationFrame(renderLoop);
+    };
+
+    const startPlayback = async () => {
+      if (ctx.state === "suspended") {
+        await ctx.resume().catch(() => false);
+      }
+      if (!isCurrentRun()) return;
+
+      schedulerRef.current = {
+        nextStepTime: ctx.currentTime + START_OFFSET,
+        nextStep: 0,
+      };
+      scheduleLoop();
+      frameRef.current = requestAnimationFrame(renderLoop);
+    };
+
+    startPlayback();
 
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      stopPlayback();
     };
-  }, [isPlaying, bpm, tick, playSound]);
+  }, [isPlaying, isAudioReady, playSound, stopPlayback, setCurrentStep]);
 }
